@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图书管理系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#202c3f;font:16px/1.55 system-ui,sans-serif}
+main{width:min(1050px,100% - 32px);margin:36px auto}h1{margin:0 0 12px;font-size:clamp(28px,6vw,42px)}h2{font-size:20px;margin:0 0 12px}
+section{background:white;padding:18px;margin:14px 0;border:1px solid #d6e0ec;border-radius:12px}
+nav,form,.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;gap:4px}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #a6b8cf;border-radius:7px;padding:7px 10px}
+.primary,button[aria-current=true]{background:#314c86;color:white;border-color:#314c86}button{cursor:pointer}button:disabled{opacity:.6;cursor:default}
+.error{color:#a02727}.table{overflow:auto}table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid #dbe4ed;text-align:left}
+[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+  <h1>图书管理系统</h1>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <section v-if="!me">
+    <h2>登录</h2>
+    <form @submit.prevent="login">
+      <label>账号<input v-model.trim="credentials.username" required autocomplete="username"></label>
+      <label>密码<input v-model="credentials.password" required type="password" autocomplete="current-password"></label>
+      <button class="primary" :disabled="busy">登录</button>
+    </form>
+  </section>
+  <template v-else>
+    <div class="actions"><span>{{me.username}} · {{roles[me.role]}}</span><button :disabled="busy" @click="logout">退出登录</button></div>
+    <nav aria-label="功能模块">
+      <button v-for="(label,key) in tabs" :key="key" :aria-current="String(tab===key)" @click="changeTab(key)" :disabled="busy">{{label}}</button>
+    </nav>
+    <section v-if="tab==='accounts'">
+      <h2>账号与角色</h2>
+      <form @submit.prevent="saveAccount">
+        <label>新账号<input v-model.trim="account.username" maxlength="48" required autocomplete="off"></label>
+        <label>初始密码<input v-model="account.password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label>
+        <label>角色<select v-model="account.role"><option v-for="(label,key) in roles" :value="key" :key="key">{{label}}</option></select></label>
+        <button class="primary" :disabled="busy">创建账号</button>
+      </form>
+      <div class="table"><table>
+        <thead><tr><th>账号</th><th>角色</th><th>分配角色</th></tr></thead>
+        <tbody><tr v-for="row in accounts" :key="row.id">
+          <td>{{row.username}}</td><td>{{roles[row.role]}}</td>
+          <td><div v-if="row.role!=='ADMIN'" class="actions">
+            <select v-model="roleDraft[row.id]" aria-label="新角色"><option value="" disabled>选择角色</option>
+              <option v-for="(label,key) in roles" :value="key" :key="key">{{label}}</option></select>
+            <button :disabled="busy || !roleDraft[row.id]" @click="assign(row)">保存角色</button>
+          </div></td>
+        </tr></tbody>
+      </table></div>
+    </section>
+    <section v-if="tab==='categories'">
+      <h2>图书分类</h2>
+      <form v-if="staff" @submit.prevent="saveCategory">
+        <label>分类名称<input v-model.trim="category.name" maxlength="120" required></label>
+        <button class="primary" :disabled="busy">{{editing?'保存分类':'添加分类'}}</button>
+        <button v-if="editing" type="button" :disabled="busy" @click="reset">取消</button>
+      </form>
+      <ul><li v-for="row in categories" :key="row.id">{{row.name}}
+        <template v-if="staff">
+          <button :disabled="busy" @click="editing=row.id;category={name:row.name}">编辑</button>
+          <button :disabled="busy" @click="remove('categories',row.id)">删除</button>
+        </template>
+      </li></ul>
+    </section>
+    <section v-if="tab==='books'">
+      <h2>图书信息</h2>
+      <form v-if="staff" @submit.prevent="saveBook">
+        <label>编号<input v-model.trim="book.code" maxlength="40" required></label>
+        <label>书名<input v-model.trim="book.title" maxlength="150" required></label>
+        <label>作者<input v-model.trim="book.author" maxlength="120" required></label>
+        <label>分类<select v-model="book.categoryId" required><option value="" disabled>请选择</option>
+          <option v-for="row in categories" :value="row.id" :key="row.id">{{row.name}}</option></select></label>
+        <label>馆藏册数<input v-model.number="book.copies" min="0" step="1" type="number" required></label>
+        <button class="primary" :disabled="busy">{{editing?'保存图书':'添加图书'}}</button>
+        <button v-if="editing" type="button" :disabled="busy" @click="reset">取消</button>
+      </form>
+      <label>书名、作者、编号或分类<input v-model.trim="filter" type="search"></label>
+      <label v-if="staff">代办借阅的读者<select v-model="reader"><option value="">请选择读者</option>
+        <option v-for="row in readers" :value="row.id" :key="row.id">{{row.username}}</option></select></label>
+      <p v-if="!visibleBooks.length">暂无匹配图书</p>
+      <div v-else class="table"><table>
+        <thead><tr><th>编号</th><th>书名</th><th>作者</th><th>分类</th><th>馆藏</th><th>可借</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="row in visibleBooks" :key="row.id">
+          <td>{{row.code}}</td><td>{{row.title}}</td><td>{{row.author}}</td><td>{{row.category_name}}</td>
+          <td>{{row.copies}}</td><td>{{row.available}}</td>
+          <td><div class="actions">
+            <button :disabled="busy || !row.available || (staff&&!reader)" @click="borrow(row)">借阅</button>
+            <button v-if="staff" :disabled="busy" @click="editBook(row)">编辑</button>
+            <button v-if="staff" :disabled="busy" @click="remove('books',row.id)">删除</button>
+          </div></td>
+        </tr></tbody>
+      </table></div>
+    </section>
+    <section v-if="tab==='loans'">
+      <h2>{{staff?'借阅管理':'我的借阅'}}</h2>
+      <p v-if="!loans.length">暂无借阅记录</p>
+      <div v-else class="table"><table>
+        <thead><tr><th>读者</th><th>图书</th><th>借出</th><th>到期</th><th>归还</th><th>续借</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="row in loans" :key="row.id">
+          <td>{{row.username}}</td><td>{{row.title}}</td><td>{{row.borrowed_on}}</td><td>{{row.due_on}}</td>
+          <td>{{row.returned_on||'未归还'}}</td><td>{{row.renewed?'已续借':'未续借'}}</td>
+          <td><div class="actions">
+            <button v-if="!row.returned_on&&!row.renewed" :disabled="busy" @click="loanAction(row,'renew')">续借 7 天</button>
+            <button v-if="staff&&!row.returned_on" :disabled="busy" @click="loanAction(row,'return')">办理归还</button>
+          </div></td>
+        </tr></tbody>
+      </table></div>
+    </section>
+  </template>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const accountForm=()=>({username:'',password:'',role:'READER'});
+const bookForm=()=>({code:'',title:'',author:'',categoryId:'',copies:1});
+Vue.createApp({
+  data:()=>({me:null,roles:{ADMIN:'管理员',LIBRARIAN:'馆员',READER:'读者'},credentials:{username:'',password:''},
+    tab:'books',accounts:[],categories:[],books:[],readers:[],loans:[],roleDraft:{},filter:'',reader:'',
+    book:bookForm(),category:{name:''},account:accountForm(),editing:null,busy:false,failed:false,message:''}),
+  computed:{
+    staff(){return this.me!=null&&this.me.role!=='READER';},
+    tabs(){return {books:'图书信息',categories:'图书分类',loans:this.staff?'借阅管理':'我的借阅',...(this.me?.role==='ADMIN'?{accounts:'账号与角色'}:{})};},
+    visibleBooks(){return this.books.filter(row=>[row.title,row.author,row.code,row.category_name]
+      .some(value=>value.toLowerCase().includes(this.filter.toLowerCase())));},
+  },
+  mounted(){this.run(async()=>{const r=await fetch('/api/me');if(r.status===401)return;if(!r.ok)throw Error('无法读取会话');this.me=await r.json();await this.load();});},
+  methods:{
+    async api(path,method='GET',body){
+      const r=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!r.ok){
+        const issue=await r.json().catch(()=>({}));
+        if(r.status===401)this.me=null;
+        throw Error(issue.error||'请求失败（HTTP '+r.status+'）');
+      }
+      if(r.headers.get('content-type')?.includes('application/json'))return r.json();
+    },
+    async run(action){
+      if(this.busy)return;
+      this.busy=true;this.failed=false;this.message='';
+      try{await action();}catch(e){this.failed=true;this.message=e.message;}finally{this.busy=false;}
+    },
+    async load(){
+      const names=['books','categories','loans'];
+      if(this.staff)names.push('readers');
+      if(this.me.role==='ADMIN')names.push('accounts');
+      const results=await Promise.all(names.map(key=>this.api(key)));
+      names.forEach((key,index)=>this[key]=results[index]);
+    },
+    login(){return this.run(async()=>{
+      try{this.me=await this.api('login','POST',this.credentials);}finally{this.credentials.password='';}
+      this.tab='books';this.reader='';this.reset();await this.load();
+    });},
+    logout(){return this.run(async()=>{
+      await this.api('logout','POST');this.me=null;this.accounts=[];this.readers=[];this.loans=[];this.roleDraft={};this.account=accountForm();
+    });},
+    reset(){this.editing=null;this.book=bookForm();this.category={name:''};},
+    changeTab(key){this.tab=key;this.message='';this.reset();},
+    editBook(row){this.editing=row.id;this.book={code:row.code,title:row.title,author:row.author,categoryId:row.category_id,copies:row.copies};},
+    async persist(path,payload){
+      await this.api(path+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',payload);
+      this.reset();await this.load();this.message='已保存';
+    },
+    saveBook(){return this.run(()=>this.persist('books',this.book));},
+    saveCategory(){return this.run(()=>this.persist('categories',this.category));},
+    saveAccount(){return this.run(async()=>{await this.api('accounts','POST',this.account);this.account=accountForm();await this.load();this.message='账号已创建';});},
+    assign(row){return this.run(async()=>{
+      await this.api('accounts/'+row.id+'/role','PUT',{role:this.roleDraft[row.id]});delete this.roleDraft[row.id];await this.load();this.message='角色已更新';
+    });},
+    remove(path,id){
+      if(!confirm('确认删除这条记录？'))return;
+      return this.run(async()=>{await this.api(path+'/'+id,'DELETE');this.reset();await this.load();this.message='已删除';});
+    },
+    borrow(row){return this.run(async()=>{
+      await this.api('loans','POST',{bookId:row.id,readerId:this.staff?this.reader:null});await this.load();this.message='已办理借阅';
+    });},
+    loanAction(row,action){return this.run(async()=>{
+      await this.api('loans/'+row.id+'/'+action,'POST');await this.load();this.message=action==='renew'?'已续借 7 天':'已归还';
+    });},
+  },
+}).mount('#app');
+</script>
+</html>
